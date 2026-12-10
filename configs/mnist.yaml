@@ -1,6 +1,6 @@
 image_size: 28
 num_classes: 10
-in_channels: 3
+in_channels: 1
 batch_size: 128
 start_lr: 0.001
 epochs: 300
@@ -8,5 +8,5 @@ early_stopping: True
 early_stopping_patience: 10
 num_workers: 4
 optimizer: "Adam"
-optimizer_args: {}
+optimizer_params: {}
 lr_scheduler: 'step'

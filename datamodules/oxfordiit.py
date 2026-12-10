@@ -28,7 +28,7 @@ class OxfordIITDataModule(L.LightningDataModule):
                 v2.Resize((config.image_size, config.image_size), interpolation=v2.InterpolationMode.NEAREST_EXACT),
                 v2.ToDtype(torch.long),
                 # indexes start at 1 according to readme, squeeze for CE loss
-                v2.Lambda(lambda x: torch.squeeze(x) - 1),
+                v2.Lambda(lambda x: torch.squeeze(x, dim=0) - 1),
             ]
         )
 
@@ -71,6 +71,8 @@ class OxfordIITDataModule(L.LightningDataModule):
         return DataLoader(
             self.train_dataset,
             batch_size=self.config.batch_size,
+            shuffle=True,
+            drop_last=True,
             num_workers=self.config.num_workers,
             pin_memory=True,
             persistent_workers=self.config.num_workers > 0,
