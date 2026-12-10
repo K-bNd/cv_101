@@ -82,12 +82,12 @@ class ManualDownsamplingLayer(nn.Module):
 
     def __init__(self, channels: int):
         super(ManualDownsamplingLayer, self).__init__()
-        self.downsample_func = lambda x: F.pad(
-            x[:, :, ::2, ::2], (0, 0, 0, 0, channels // 4, channels // 4), "constant", 0
-        )
+        self.pad = channels // 4
 
     def forward(self, x: torch.Tensor):
-        return self.downsample_func(x)
+        return F.pad(
+            x[:, :, ::2, ::2], (0, 0, 0, 0, self.pad, self.pad), "constant", 0
+        )
 
 
 class ResidualBlock(nn.Module):
@@ -110,21 +110,25 @@ class ResidualBlock(nn.Module):
                 else nn.Identity()
             )
         else:
-            self.shortcut = (
-                nn.Sequential(
+            if in_channels != out_channels or stride != 1:
+                shortcut_layers: list[nn.Module] = []
+                if stride != 1:
                     # tweak from 1812.01187
-                    nn.AvgPool2d(kernel_size=2, stride=2),
-                    *create_conv_block(
+                    shortcut_layers.append(
+                        nn.AvgPool2d(kernel_size=stride, stride=stride, ceil_mode=True)
+                    )
+                shortcut_layers.extend(
+                    create_conv_block(
                         in_channels=in_channels,
                         out_channels=out_channels,
                         kernel_size=1,
                         stride=1,
                         relu=False,
-                    ),
+                    )
                 )
-                if in_channels != out_channels or stride != 1
-                else nn.Identity()
-            )
+                self.shortcut = nn.Sequential(*shortcut_layers)
+            else:
+                self.shortcut = nn.Identity()
         self.conv = nn.Sequential(
             *create_conv_block(
                 in_channels=in_channels,
@@ -163,21 +167,27 @@ class BottleneckBlock(nn.Module):
         - 1×1 convolution that expands the channels back to a higher dimension
         """
         super(BottleneckBlock, self).__init__()
-        self.shortcut = (
-            nn.Sequential(
+        if in_channels != out_channels or stride != 1:
+            shortcut_layers: list[nn.Module] = []
+            if stride != 1:
                 # tweak from 1812.01187
-                nn.AvgPool2d(kernel_size=2, stride=2, padding=0, ceil_mode=True),
-                *create_conv_block(
+                shortcut_layers.append(
+                    nn.AvgPool2d(
+                        kernel_size=stride, stride=stride, padding=0, ceil_mode=True
+                    )
+                )
+            shortcut_layers.extend(
+                create_conv_block(
                     in_channels=in_channels,
                     out_channels=out_channels,
                     kernel_size=1,
                     stride=1,
                     relu=False,
-                ),
+                )
             )
-            if in_channels != out_channels
-            else nn.Identity()
-        )
+            self.shortcut = nn.Sequential(*shortcut_layers)
+        else:
+            self.shortcut = nn.Identity()
         self.conv = nn.Sequential(
             # reduce dimension from in_channels to desired_in_channels
             *create_conv_block(
