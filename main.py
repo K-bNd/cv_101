@@ -114,7 +114,7 @@ def pick_model(model: str, in_channels: int, num_classes: int, image_size: int =
         case "lenet":
             return LeNet(in_channels, num_classes)
         case "vgg16":
-            return VGG16(num_classes=num_classes)
+            return VGG16(in_channels=in_channels, num_classes=num_classes)
         case "segnet":
             return SegNet(in_channels, num_classes)
         case "bisenetv2":
