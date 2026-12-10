@@ -12,7 +12,7 @@ early_stopping_patience: 5
 num_workers: 4
 optimizer: "SGD"
 optimizer_params: {'momentum': 0.9, "weight_decay": 0.0001}
-last_lr_scheduler: 'step'
+lr_scheduler: 'cosine'
 train_res: 176
 val_res: 224
 label_smoothing: 0.1
