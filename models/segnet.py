@@ -37,7 +37,7 @@ class SegNet(
             ),
             *create_conv_block(
                 in_channels=128,
-                out_channels=256,
+                out_channels=128,
                 kernel_size=3,
                 stride=1,
                 padding="same",
@@ -45,7 +45,7 @@ class SegNet(
         )
         self.conv3 = nn.Sequential(
             *create_conv_block(
-                in_channels=256,
+                in_channels=128,
                 out_channels=256,
                 kernel_size=3,
                 stride=1,
@@ -60,7 +60,7 @@ class SegNet(
             ),
             *create_conv_block(
                 in_channels=256,
-                out_channels=512,
+                out_channels=256,
                 kernel_size=3,
                 stride=1,
                 padding="same",
@@ -68,7 +68,7 @@ class SegNet(
         )
         self.conv4 = nn.Sequential(
             *create_conv_block(
-                in_channels=512,
+                in_channels=256,
                 out_channels=512,
                 kernel_size=3,
                 stride=1,
@@ -115,7 +115,6 @@ class SegNet(
 
         self.pool = nn.MaxPool2d(kernel_size=2, stride=2, return_indices=True)
         self.unpool = nn.MaxUnpool2d(kernel_size=2, stride=2)
-        self.softmax = nn.Softmax2d()
 
         self.deconv1 = nn.Sequential(
             *create_conv_block(
@@ -158,7 +157,7 @@ class SegNet(
             ),
             *create_conv_block(
                 in_channels=512,
-                out_channels=512,
+                out_channels=256,
                 kernel_size=3,
                 stride=1,
                 padding="same",
@@ -167,22 +166,22 @@ class SegNet(
 
         self.deconv3 = nn.Sequential(
             *create_conv_block(
-                in_channels=512,
-                out_channels=512,
-                kernel_size=3,
-                stride=1,
-                padding="same",
-            ),
-            *create_conv_block(
-                in_channels=512,
-                out_channels=512,
-                kernel_size=3,
-                stride=1,
-                padding="same",
-            ),
-            *create_conv_block(
-                in_channels=512,
+                in_channels=256,
                 out_channels=256,
+                kernel_size=3,
+                stride=1,
+                padding="same",
+            ),
+            *create_conv_block(
+                in_channels=256,
+                out_channels=256,
+                kernel_size=3,
+                stride=1,
+                padding="same",
+            ),
+            *create_conv_block(
+                in_channels=256,
+                out_channels=128,
                 kernel_size=3,
                 stride=1,
                 padding="same",
@@ -191,7 +190,7 @@ class SegNet(
 
         self.deconv4 = nn.Sequential(
             *create_conv_block(
-                in_channels=256,
+                in_channels=128,
                 out_channels=128,
                 kernel_size=3,
                 stride=1,
@@ -210,12 +209,13 @@ class SegNet(
             *create_conv_block(
                 in_channels=64, out_channels=64, kernel_size=3, stride=1, padding="same"
             ),
-            *create_conv_block(
+            nn.Conv2d(
                 in_channels=64,
                 out_channels=num_classes,
                 kernel_size=3,
                 stride=1,
                 padding="same",
+                bias=True,
             ),
         )
         self.apply(init_cnn_weights)
@@ -249,8 +249,7 @@ class SegNet(
         x10 = self.deconv5(x10_unpool)
         # endregion
 
-        preds = self.softmax(x10)
-        return preds
+        return x10
 
     def forward_features(self, x: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError("SegNet encoder is managed per-stage via conv1-conv5 attributes")
