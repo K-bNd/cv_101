@@ -174,7 +174,7 @@ if __name__ == "__main__":
     # Trainer arguments
     parser.add_argument("--dataset", type=str, default="imagenet")
     parser.add_argument("--model", type=str, default="resnet50")
-    parser.add_argument("--upload_model", type=bool, default=False)
+    parser.add_argument("--upload_model", action="store_true")
     parser.add_argument("--hf_username", type=str, default="kevin-nd")
 
     # Parse the user inputs and defaults (returns a argparse.Namespace)
@@ -200,8 +200,15 @@ if __name__ == "__main__":
     wandb_logger.experiment.config.update(config_dict)
     wandb_logger.watch(model)
     # wandb_logger.watch(task)
+    match task_type:
+        case "image-classification":
+            ckpt_filename = "{epoch}-val_loss{val/loss:.2f}-val_top5{val/top5:.2f}"
+        case "image-segmentation":
+            ckpt_filename = "{epoch}-val_loss{val/loss:.2f}-val_iou{val/iou:.2f}"
+        case _:
+            ckpt_filename = "{epoch}-val_loss{val/loss:.2f}"
     checkpoint_callback = ModelCheckpoint(
-        filename="{epoch}-val_loss{val/loss:.2f}-val_top5{val/top5:.2f}",
+        filename=ckpt_filename,
         monitor="val/loss",
         mode="min",
         save_top_k=5,
@@ -215,18 +222,18 @@ if __name__ == "__main__":
             EarlyStopping("val/loss", patience=config.early_stopping_patience)
         )
 
-    # these steps are necessary to get the dataloader info for logging purposes
-    datamodule.prepare_data()
-    datamodule.setup("fit")
     trainer = L.Trainer(
         max_epochs=config.epochs,
         logger=wandb_logger,
         callbacks=callbacks,
-        log_every_n_steps=len(datamodule.train_dataloader()),
         gradient_clip_val=config.gradient_clip_val,
     )
     trainer.fit(model=task, datamodule=datamodule)
-    trainer.test(task, datamodule=datamodule)
+    trainer.test(
+        task,
+        datamodule=datamodule,
+        ckpt_path="best" if checkpoint_callback.best_model_path else None,
+    )
 
     if args.upload_model:
         repo_id = f"{args.hf_username}/{args.model}_{args.dataset}"
@@ -239,5 +246,5 @@ if __name__ == "__main__":
         card = create_model_card(
             args.model, args.dataset, task_type, config, test_metrics, wandb_url
         )  # task_type is already the HF pipeline tag
-        card.push_to_hub(repo_id)
         task.model.push_to_hub(repo_id)
+        card.push_to_hub(repo_id)
