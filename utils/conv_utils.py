@@ -15,6 +15,7 @@ def create_conv_block(
     padding: Union[int, str] = 0,
     relu: bool = True,
     batch_norm: bool = True,
+    bias: bool = False,
 ) -> list[nn.Module]:
     """Building block for Deep CNNs based on BatchNorm paper"""
     return [
@@ -24,7 +25,7 @@ def create_conv_block(
             kernel_size=kernel_size,
             stride=stride,
             padding=padding,
-            bias=False,
+            bias=bias,
             groups=groups,
         ),
         nn.BatchNorm2d(out_channels) if batch_norm else nn.Identity(),
@@ -239,6 +240,7 @@ class SegmentationHead(nn.Module):
                 padding=0,
                 batch_norm=False,
                 relu=False,
+                bias=True,
             ),
         )
 
@@ -252,6 +254,9 @@ class BilateralGuidedAggregation(nn.Module):
         """Bilateral Guided Aggregation from the BiSeNetV2 paper"""
         super(BilateralGuidedAggregation, self).__init__()
         self.pool_1 = nn.AvgPool2d(kernel_size=3, stride=2, padding=1)
+        self.upsample = nn.Upsample(
+            scale_factor=4, align_corners=True, mode="bilinear"
+        )
         # going left to right on the Fig.6 from the paper
         self.conv_1 = nn.Sequential(
             *create_conv_block(
@@ -317,6 +322,15 @@ class BilateralGuidedAggregation(nn.Module):
             ),
             nn.Sigmoid(),
         )
+        self.conv_out = nn.Sequential(
+            *create_conv_block(
+                in_channels=in_channels,
+                out_channels=in_channels,
+                kernel_size=3,
+                stride=1,
+                padding=1,
+            )
+        )
 
     def forward(self, detail_branch_x: torch.Tensor, semantic_branch_x: torch.Tensor):
         """
@@ -330,16 +344,17 @@ class BilateralGuidedAggregation(nn.Module):
         x5 = x1 * x3  # 𝐻 × 𝑊 × 𝐶
         x6 = x2 * x4  # 𝐻 / 4 × 𝑊 / 4 × 𝐶
 
-        return x5 + nn.Upsample(scale_factor=4, align_corners=True, mode="bilinear")(x6)
+        return self.conv_out(x5 + self.upsample(x6))
 
 
 class StemBlock(nn.Module):
-    def __init__(self, out_channels):
+    def __init__(self, out_channels: int, in_channels: int = 3):
         """Stem block from BiSeNetV2 paper"""
         super(StemBlock, self).__init__()
+        mid_channels = out_channels // 2
         self.conv_1 = nn.Sequential(
             *create_conv_block(
-                in_channels=3,
+                in_channels=in_channels,
                 out_channels=out_channels,
                 kernel_size=3,
                 stride=2,
@@ -350,13 +365,13 @@ class StemBlock(nn.Module):
         self.conv_2 = nn.Sequential(
             *create_conv_block(
                 in_channels=out_channels,
-                out_channels=out_channels,
+                out_channels=mid_channels,
                 kernel_size=1,
                 stride=1,
                 padding=0,
             ),
             *create_conv_block(
-                in_channels=out_channels,
+                in_channels=mid_channels,
                 out_channels=out_channels,
                 kernel_size=3,
                 stride=2,
@@ -422,30 +437,8 @@ class GatherExpansionBlock(nn.Module):
     ):
         """Gather-and-Expansion Layer from the BiSeNet V2 paper"""
         super(GatherExpansionBlock, self).__init__()
-        self.shortcut = (
-            nn.Sequential(
-                *create_conv_block(
-                    in_channels=in_channels,
-                    out_channels=out_channels,
-                    kernel_size=3,
-                    stride=2,
-                    padding=1,
-                    relu=False,
-                ),
-                *create_conv_block(
-                    in_channels=out_channels,
-                    out_channels=out_channels,
-                    kernel_size=1,
-                    stride=1,
-                    padding=0,
-                    relu=False,
-                ),
-            )
-            if in_channels != out_channels
-            else nn.Identity()
-        )
-        self.conv = nn.Identity()
-        if in_channels == out_channels:
+        if stride == 1 and in_channels == out_channels:
+            self.shortcut = nn.Identity()
             # GE block from Fig.5 (b)
             self.conv = nn.Sequential(
                 *create_conv_block(
@@ -474,6 +467,25 @@ class GatherExpansionBlock(nn.Module):
                 ),
             )
         else:
+            self.shortcut = nn.Sequential(
+                *create_conv_block(
+                    in_channels=in_channels,
+                    out_channels=in_channels,
+                    kernel_size=3,
+                    groups=in_channels,
+                    stride=stride,
+                    padding=1,
+                    relu=False,
+                ),
+                *create_conv_block(
+                    in_channels=in_channels,
+                    out_channels=out_channels,
+                    kernel_size=1,
+                    stride=1,
+                    padding=0,
+                    relu=False,
+                ),
+            )
             # GE block from Fig.5 (c)
             self.conv = nn.Sequential(
                 *create_conv_block(
@@ -496,7 +508,7 @@ class GatherExpansionBlock(nn.Module):
                     in_channels=expansion_size * in_channels,
                     out_channels=expansion_size * in_channels,
                     kernel_size=3,
-                    groups=in_channels,
+                    groups=expansion_size * in_channels,
                     stride=1,
                     padding=1,
                     relu=False,
@@ -513,7 +525,7 @@ class GatherExpansionBlock(nn.Module):
 
     def forward(self, x: torch.Tensor):
         out = self.conv(x)
-        return nn.ReLU()(out + self.shortcut(x))
+        return F.relu(out + self.shortcut(x))
 
 
 # endregion
