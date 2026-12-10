@@ -16,6 +16,7 @@ class LeNet(ModelImplem, pipeline_tag="image-classification"):
             nn.Conv2d(in_channels=6, kernel_size=5, out_channels=16),
             nn.Sigmoid(),
             nn.MaxPool2d(kernel_size=2, stride=2),
+            nn.AdaptiveAvgPool2d((5, 5)),
             nn.Flatten(),
         )
         self.classifier = nn.Sequential(
@@ -24,7 +25,6 @@ class LeNet(ModelImplem, pipeline_tag="image-classification"):
             nn.Linear(in_features=120, out_features=84),
             nn.Sigmoid(),
             nn.Linear(in_features=84, out_features=num_classes),
-            nn.Softmax(dim=1),
         )
         self.apply(self._init_weights)
 
