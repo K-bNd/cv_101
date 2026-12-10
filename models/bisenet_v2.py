@@ -1,6 +1,5 @@
 import torch
 import torch.nn as nn
-from pytorch_lightning import LightningModule
 
 from utils import (
     BilateralGuidedAggregation,
@@ -16,10 +15,12 @@ from utils import (
 from .model import ModelImplem
 
 
-class SemanticBranch(LightningModule):
+class SemanticBranch(nn.Module):
     """Semantic Branch from the BiSeNetV2 paper"""
 
-    def __init__(self, num_classes: int = 3, expansion_size: int = 6) -> None:
+    def __init__(
+        self, num_classes: int = 3, expansion_size: int = 6, in_channels: int = 3
+    ) -> None:
         super(SemanticBranch, self).__init__()
         self.booster = nn.ModuleList(
             [
@@ -37,7 +38,7 @@ class SemanticBranch(LightningModule):
                 ),  # after S5-4
             ]
         )
-        self.s1_s2 = StemBlock(out_channels=16)
+        self.s1_s2 = StemBlock(out_channels=16, in_channels=in_channels)
         self.s3 = nn.Sequential(
             GatherExpansionBlock(
                 in_channels=16, out_channels=32, stride=2, expansion_size=expansion_size
@@ -110,7 +111,9 @@ class BiSeNetV2(
 
     def __init__(self, in_channels: int = 3, num_classes: int = 3) -> None:
         super().__init__()
-        self.semantic_branch = SemanticBranch(num_classes=num_classes)
+        self.semantic_branch = SemanticBranch(
+            num_classes=num_classes, in_channels=in_channels
+        )
         self.final_segmentation_head = SegmentationHead(
             in_channels=128,
             hidden_channels=128,
@@ -132,6 +135,7 @@ class BiSeNetV2(
                 out_channels=64,
                 kernel_size=3,
                 stride=1,
+                padding=1,
             ),
             # S-2
             *create_conv_block(
@@ -167,7 +171,7 @@ class BiSeNetV2(
 
             return self.final_segmentation_head(x1), []
         else:
-            semantic_output, seg_heads = self.semantic_branch.forward(
+            semantic_output, seg_heads = self.semantic_branch(
                 x, inference
             )  # H/32 x W/32 x C
             x1 = self.bga(detail_output, semantic_output)  # H/8 x W/8 x C
