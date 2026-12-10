@@ -24,10 +24,7 @@ class ResNet50(
         self.pool = nn.AdaptiveAvgPool2d((1, 1))
         self.classifier = nn.Sequential(
             nn.Flatten(),
-            nn.Linear(in_features=2048, out_features=1000),
-            nn.Identity()
-            if num_classes == 1000
-            else nn.Linear(in_features=1000, out_features=num_classes),
+            nn.Linear(in_features=2048, out_features=num_classes),
         )
         self.apply(init_cnn_weights)
         zero_init_residual(self)
@@ -58,7 +55,7 @@ class ResNet50(
                 reduce_dim=64,
                 out_channels=256,
                 kernel_size=3,
-                stride=2,
+                stride=1,
                 padding=1,
             ),
             BottleneckBlock(
@@ -203,10 +200,7 @@ class ResNet34(
         self.pool = nn.AdaptiveAvgPool2d((1, 1))
         self.classifier = nn.Sequential(
             nn.Flatten(),
-            nn.Linear(in_features=512, out_features=1000),
-            nn.Identity()
-            if num_classes == 1000
-            else nn.Linear(in_features=1000, out_features=num_classes),
+            nn.Linear(in_features=512, out_features=num_classes),
         )
         self.apply(init_cnn_weights)
         zero_init_residual(self)
