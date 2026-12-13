@@ -1,13 +1,13 @@
 from abc import ABC, abstractmethod
 
 import torch
+import torch.nn as nn
 from huggingface_hub import PyTorchModelHubMixin
-from pytorch_lightning import LightningModule
 
 
 class ModelImplem(
     ABC,
-    LightningModule,
+    nn.Module,
     PyTorchModelHubMixin,
     license="mit",
     repo_url="https://github.com/K-bNd/cv_101",

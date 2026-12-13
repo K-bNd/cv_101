@@ -35,12 +35,6 @@ def create_model_card(
         ModelCard ready to push to the HuggingFace Hub
     """
 
-    # Build structured metric entries for the card YAML front-matter
-    metric_entries = []
-    for key, value in test_metrics.items():
-        label = _METRIC_LABELS.get(key, key)
-        metric_entries.append({"type": key.replace("/", "_"), "value": round(value, 4), "name": label})
-
     card_data = ModelCardData(
         language="en",
         license="mit",
@@ -73,7 +67,9 @@ def create_model_card(
         else ""
     )
 
-    content = f"""{card_data.to_yaml()}
+    content = f"""---
+{card_data.to_yaml()}
+---
 
 # {model_name} trained on {dataset}
 

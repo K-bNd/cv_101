@@ -2,19 +2,20 @@ from typing import Callable, Literal, Optional
 
 import lightning as L
 import torch
+from timm.optim import create_optimizer_v2
 from torch import nn, optim
 from torchmetrics import Accuracy
-from torchmetrics.segmentation import GeneralizedDiceScore, MeanIoU
+from torchmetrics.classification import MulticlassJaccardIndex
 
 from configs.config_models import BiSeNetV2TrainConfig, TrainConfig
 from models import ModelImplem
 
 
 class BasicSegmentation(L.LightningModule):
-    """Basic Semantic Semantic Segmentation framework\n
+    """Basic Semantic Segmentation framework\n
     Expected shapes:
         labels: (N, H, W)
-        preds: (N, C, H, W) with class probabilities
+        preds: (N, C, H, W) with raw class logits
     with:
         N: batch_size
         C: number of classes
@@ -30,17 +31,32 @@ class BasicSegmentation(L.LightningModule):
         super().__init__()
         self.postprocessing = None
         self.config = config
-        self.iou = MeanIoU(num_classes=config.num_classes, input_format=input_format)
-        self.accuracy = Accuracy(
+        self.train_iou = MulticlassJaccardIndex(
+            num_classes=config.num_classes, ignore_index=config.ignore_index
+        )
+        self.val_iou = MulticlassJaccardIndex(
+            num_classes=config.num_classes, ignore_index=config.ignore_index
+        )
+        self.test_iou = MulticlassJaccardIndex(
+            num_classes=config.num_classes, ignore_index=config.ignore_index
+        )
+        self.train_acc = Accuracy(
+            task="multiclass",
+            num_classes=config.num_classes,
+            ignore_index=config.ignore_index,
+        )
+        self.val_acc = Accuracy(
+            task="multiclass",
+            num_classes=config.num_classes,
+            ignore_index=config.ignore_index,
+        )
+        self.test_acc = Accuracy(
             task="multiclass",
             num_classes=config.num_classes,
             ignore_index=config.ignore_index,
         )
         # 255 is for ambiguous labels in VOC
         self.loss_fn = nn.CrossEntropyLoss(ignore_index=config.ignore_index)
-        self.loss_fn_2 = GeneralizedDiceScore(
-            num_classes=config.num_classes, input_format=input_format
-        )
 
     def select_model(
         self, model: ModelImplem, postprocessing: Optional[Callable] = None
@@ -57,50 +73,52 @@ class BasicSegmentation(L.LightningModule):
         x, y = batch
         preds = self(x, inference=False)
         loss = self.loss_fn(preds, y)
-        acc = self.accuracy(torch.argmax(preds, dim=1), y)
-        y = torch.where(y == self.config.ignore_index, 0.0, y).to(
-            dtype=y.dtype
-        )  # current iou can't ignore a given index so we map to background
-        iou = self.iou(torch.argmax(preds, dim=1), y)
-        self.log("train/loss", loss, prog_bar=True)
-        self.log("train/acc", acc, prog_bar=True)
-        self.log("train/iou", iou, prog_bar=True)
+        pred_labels = torch.argmax(preds, dim=1)
+        self.train_acc.update(pred_labels, y)
+        self.train_iou.update(pred_labels, y)
+        self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True)
+        self.log("train/acc", self.train_acc, on_step=True, on_epoch=True, prog_bar=True)
+        self.log("train/iou", self.train_iou, on_step=True, on_epoch=True, prog_bar=True)
         return loss
 
     def test_step(self, batch, batch_idx):
         x, y = batch
-        preds = self(x, inference=False)
+        preds = self(x, inference=True)
         loss = self.loss_fn(preds, y)
-        acc = self.accuracy(torch.argmax(preds, dim=1), y)
-        y = torch.where(y == self.config.ignore_index, 0.0, y).to(
-            dtype=y.dtype
-        )  # current iou can't ignore a given index so we map to background
-        iou = self.iou(torch.argmax(preds, dim=1), y)
-        self.log("test/loss", loss, prog_bar=True)
-        self.log("test/acc", acc, prog_bar=True)
-        self.log("test/iou", iou, prog_bar=True)
-        return acc
+        pred_labels = torch.argmax(preds, dim=1)
+        self.test_acc.update(pred_labels, y)
+        self.test_iou.update(pred_labels, y)
+        self.log("test/loss", loss, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("test/acc", self.test_acc, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("test/iou", self.test_iou, on_step=False, on_epoch=True, prog_bar=True)
+        return loss
 
     def validation_step(self, batch, batch_idx):
         x, y = batch
-        preds = self(x, inference=False)
+        preds = self(x, inference=True)
         loss = self.loss_fn(preds, y)
-        acc = self.accuracy(torch.argmax(preds, dim=1), y)
-        y = torch.where(y == self.config.ignore_index, 0.0, y).to(
-            dtype=y.dtype
-        )  # current iou can't ignore a given index so we map to background
-        iou = self.iou(torch.argmax(preds, dim=1), y)
-        self.log("val/loss", loss, prog_bar=True)
-        self.log("val/acc", acc, prog_bar=True)
-        self.log("val/iou", iou, prog_bar=True)
-        return acc
+        pred_labels = torch.argmax(preds, dim=1)
+        self.val_acc.update(pred_labels, y)
+        self.val_iou.update(pred_labels, y)
+        self.log("val/loss", loss, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("val/acc", self.val_acc, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("val/iou", self.val_iou, on_step=False, on_epoch=True, prog_bar=True)
+        return loss
 
     def predict_step(self, batch):
         return self(batch)
 
     def configure_optimizers(self):
-        optimizer = getattr(optim, self.config.optimizer)(
-            self.parameters(), lr=self.config.start_lr, **self.config.optimizer_params
+        start_lr = (
+            self.config.base_lr * self.config.batch_size / self.config.base_batch_size
+            if self.config.linear_scaling_lr
+            else self.config.start_lr
+        )
+        optimizer = create_optimizer_v2(
+            self.model,
+            opt=self.config.optimizer,
+            lr=start_lr,
+            **self.config.optimizer_params,
         )
         match self.config.lr_scheduler:
             case "plateau":
@@ -108,12 +126,17 @@ class BasicSegmentation(L.LightningModule):
                     optimizer=optimizer, **self.config.lr_scheduler_params
                 )
             case "cosine":
+                params = {"T_max": self.config.epochs, **self.config.lr_scheduler_params}
                 scheduler = optim.lr_scheduler.CosineAnnealingLR(
-                    optimizer, **self.config.lr_scheduler_params
+                    optimizer, **params
                 )
             case "step":
+                params = {
+                    "step_size": max(self.config.epochs // 3, 1),
+                    **self.config.lr_scheduler_params,
+                }
                 scheduler = optim.lr_scheduler.StepLR(
-                    optimizer, **self.config.lr_scheduler_params
+                    optimizer, **params
                 )
         return {
             "optimizer": optimizer,
@@ -149,54 +172,34 @@ class BiSeNetV2Segmentation(BasicSegmentation):
             )
             aux_loss += self.loss_fn(seg_head_preds, y)
         loss += self.config.seg_heads_loss_weight * aux_loss
-        acc = self.accuracy(torch.argmax(preds, dim=1), y)
-        y = torch.where(y == self.config.ignore_index, 0.0, y).to(
-            dtype=y.dtype
-        )  # current iou can't ignore a given index so we map to background
-        iou = self.iou(torch.argmax(preds, dim=1), y)
-        self.log("train/loss", loss, prog_bar=True)
-        self.log("train/acc", acc, prog_bar=True)
-        self.log("train/iou", iou, prog_bar=True)
+        pred_labels = torch.argmax(preds, dim=1)
+        self.train_acc.update(pred_labels, y)
+        self.train_iou.update(pred_labels, y)
+        self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True)
+        self.log("train/acc", self.train_acc, on_step=True, on_epoch=True, prog_bar=True)
+        self.log("train/iou", self.train_iou, on_step=True, on_epoch=True, prog_bar=True)
         return loss
 
     def test_step(self, batch, batch_idx):
         x, y = batch
-        preds, seg_heads = self(x, inference=False)
+        preds, _ = self(x, inference=True)
         loss = self.loss_fn(preds, y)
-        aux_loss = 0.0
-        for seg_head in seg_heads:
-            seg_head_preds = (
-                self.postprocessing(seg_head) if self.postprocessing else seg_head
-            )
-            aux_loss += self.loss_fn(seg_head_preds, y)
-        loss += self.config.seg_heads_loss_weight * aux_loss
-        acc = self.accuracy(torch.argmax(preds, dim=1), y)
-        y = torch.where(y == self.config.ignore_index, 0.0, y).to(
-            dtype=y.dtype
-        )  # current iou can't ignore a given index so we map to background
-        iou = self.iou(torch.argmax(preds, dim=1), y)
-        self.log("test/loss", loss, prog_bar=True)
-        self.log("test/acc", acc, prog_bar=True)
-        self.log("test/iou", iou, prog_bar=True)
+        pred_labels = torch.argmax(preds, dim=1)
+        self.test_acc.update(pred_labels, y)
+        self.test_iou.update(pred_labels, y)
+        self.log("test/loss", loss, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("test/acc", self.test_acc, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("test/iou", self.test_iou, on_step=False, on_epoch=True, prog_bar=True)
         return loss
 
     def validation_step(self, batch, batch_idx):
         x, y = batch
-        preds, seg_heads = self(x, inference=False)
+        preds, _ = self(x, inference=True)
         loss = self.loss_fn(preds, y)
-        aux_loss = 0.0
-        for seg_head in seg_heads:
-            seg_head_preds = (
-                self.postprocessing(seg_head) if self.postprocessing else seg_head
-            )
-            aux_loss += self.loss_fn(seg_head_preds, y)
-        loss += self.config.seg_heads_loss_weight * aux_loss
-        acc = self.accuracy(torch.argmax(preds, dim=1), y)
-        y = torch.where(y == self.config.ignore_index, 0.0, y).to(
-            dtype=y.dtype
-        )  # current iou can't ignore a given index so we map to background
-        iou = self.iou(torch.argmax(preds, dim=1), y)
-        self.log("val/loss", loss, prog_bar=True)
-        self.log("val/acc", acc, prog_bar=True)
-        self.log("val/iou", iou, prog_bar=True)
-        return acc
+        pred_labels = torch.argmax(preds, dim=1)
+        self.val_acc.update(pred_labels, y)
+        self.val_iou.update(pred_labels, y)
+        self.log("val/loss", loss, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("val/acc", self.val_acc, on_step=False, on_epoch=True, prog_bar=True)
+        self.log("val/iou", self.val_iou, on_step=False, on_epoch=True, prog_bar=True)
+        return loss
