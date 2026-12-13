@@ -41,6 +41,8 @@ class MNISTDataModule(L.LightningDataModule):
         return DataLoader(
             self.train_dataset,
             batch_size=self.config.batch_size,
+            shuffle=True,
+            drop_last=True,
             num_workers=self.config.num_workers,
             pin_memory=True,
             persistent_workers=self.config.num_workers > 0,

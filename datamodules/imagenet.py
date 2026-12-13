@@ -38,7 +38,7 @@ class ImageNetDataModule(L.LightningDataModule):
         self.train_transform = v2.Compose(
             [
                 v2.ToImage(),
-                v2.Resize((256, 256)),
+                v2.Resize(256),
                 v2.RandomCrop((config.train_res, config.train_res)),
                 v2.RandomHorizontalFlip(),
                 v2.TrivialAugmentWide() if config.trivial_augment else v2.Identity(),
@@ -52,7 +52,7 @@ class ImageNetDataModule(L.LightningDataModule):
         self.val_transform = v2.Compose(
             [
                 v2.ToImage(),
-                v2.Resize((256, 256)),
+                v2.Resize(256),
                 v2.CenterCrop((config.val_res, config.val_res)),
                 v2.ToDtype(torch.float32, scale=True),
                 v2.Normalize(mean=IMAGENET_DEFAULT_MEAN, std=IMAGENET_DEFAULT_STD),
@@ -61,13 +61,14 @@ class ImageNetDataModule(L.LightningDataModule):
         self.test_transform = v2.Compose(
             [
                 v2.ToImage(),
-                v2.Resize((config.val_res, config.val_res)),
+                v2.Resize(256),
+                v2.CenterCrop((config.val_res, config.val_res)),
                 v2.ToDtype(torch.float32, scale=True),
                 v2.Normalize(mean=IMAGENET_DEFAULT_MEAN, std=IMAGENET_DEFAULT_STD),
             ]
         )
 
-    def _apply_transforms(self, examples, transform):
+    def _apply_transforms(self, examples, transform, fallback_res: int):
         """
         Helper function to apply transforms to a batch of examples.
         Handles the 'image' key provided by the HF dataset.
@@ -98,34 +99,19 @@ class ImageNetDataModule(L.LightningDataModule):
                 transformed_images.append(transform(rgb_img))
             except Exception as e:
                 print(f"Error processing image: {e}")
-                transformed_images.append(None)
+                transformed_images.append(
+                    torch.zeros((3, fallback_res, fallback_res), dtype=torch.float32)
+                )
 
-        # Filter out None values if any were added
-        valid_indices = [
-            i for i, img in enumerate(transformed_images) if img is not None
-        ]
-
-        if not valid_indices:
-            # Return empty tensors if no valid images processed in the batch
-            # Adjust dimensions based on your model's expected input
-            return {
-                "x": torch.empty((0, 3, self.config.train_res, self.config.train_res)),
-                "y": torch.empty(0, dtype=torch.long),
-            }
-
-        # Stack only the valid transformed images
         output_batch = {
-            "x": torch.stack([transformed_images[i] for i in valid_indices]),
-            # Filter labels corresponding to valid images
-            "y": torch.tensor(
-                [examples["label"][i] for i in valid_indices], dtype=torch.long
-            ),
+            "x": torch.stack(transformed_images),
+            "y": torch.tensor(examples["label"], dtype=torch.long),
         }
         return output_batch
 
     def prepare_data(self):
         huggingface_hub.login(add_to_git_credential=False)
-        self.full_train_dataset = load_dataset(
+        load_dataset(
             "ILSVRC/imagenet-1k",
             split="train",
             data_dir=self.hparams.data_dir,
@@ -133,8 +119,8 @@ class ImageNetDataModule(L.LightningDataModule):
             streaming=False,
             trust_remote_code=True,  # ImageNet-1k from ILSVRC requires remote code execution
             revision="4603483700ee984ea9debe3ddbfdeae86f6489eb",  # freeze on the last commit from the script branch, parquet files don't work for now (02.03.2026)
-        ).with_format("torch")
-        self.test_dataset = load_dataset(
+        )
+        load_dataset(
             "ILSVRC/imagenet-1k",
             split="validation",
             data_dir=self.hparams.data_dir,
@@ -142,7 +128,7 @@ class ImageNetDataModule(L.LightningDataModule):
             streaming=False,
             trust_remote_code=True,  # ImageNet-1k from ILSVRC requires remote code execution
             revision="4603483700ee984ea9debe3ddbfdeae86f6489eb",  # freeze on the last commit from the script branch, parquet files don't work for now (02.03.2026)
-        ).with_format("torch")
+        )
 
     def setup(self, stage: str | None = None):
         """
@@ -151,24 +137,47 @@ class ImageNetDataModule(L.LightningDataModule):
         """
         print(f"Setting up data for stage: {stage}")
         try:
-            if stage == "fit":
+            if stage == "fit" or stage is None:
+                full_train_dataset = load_dataset(
+                    "ILSVRC/imagenet-1k",
+                    split="train",
+                    data_dir=self.hparams.data_dir,
+                    token=True,
+                    streaming=False,
+                    trust_remote_code=True,
+                    revision="4603483700ee984ea9debe3ddbfdeae86f6489eb",
+                ).with_format("torch")
                 self.train_dataset, self.val_dataset = (
-                    self.full_train_dataset.train_test_split(
+                    full_train_dataset.train_test_split(
                         test_size=50000, seed=42
                     ).values()
                 )
 
                 self.train_dataset.set_transform(
-                    lambda x: self._apply_transforms(x, self.train_transform)
+                    lambda x: self._apply_transforms(
+                        x, self.train_transform, self.config.train_res
+                    )
                 )
                 self.val_dataset.set_transform(
-                    lambda x: self._apply_transforms(x, self.val_transform)
+                    lambda x: self._apply_transforms(
+                        x, self.val_transform, self.config.val_res
+                    )
                 )
 
-            if stage == "test":
-                # Use streaming=True for IterableDataset behavior
+            if stage == "test" or stage is None:
+                self.test_dataset = load_dataset(
+                    "ILSVRC/imagenet-1k",
+                    split="validation",
+                    data_dir=self.hparams.data_dir,
+                    token=True,
+                    streaming=False,
+                    trust_remote_code=True,
+                    revision="4603483700ee984ea9debe3ddbfdeae86f6489eb",
+                ).with_format("torch")
                 self.test_dataset.set_transform(
-                    lambda x: self._apply_transforms(x, self.test_transform)
+                    lambda x: self._apply_transforms(
+                        x, self.test_transform, self.config.val_res
+                    )
                 )
 
         except Exception as e:
@@ -193,10 +202,11 @@ class ImageNetDataModule(L.LightningDataModule):
     def train_dataloader(self):
         if self.train_dataset is None:
             raise RuntimeError("Train dataset not initialized. Run setup() first.")
-        # For IterableDataset, set shuffle=False in DataLoader; shuffling is handled by .shuffle() on the dataset itself.
         return DataLoader(
             self.train_dataset,
             batch_size=self.config.batch_size,
+            shuffle=True,
+            drop_last=True,
             num_workers=self.config.num_workers,
             pin_memory=True,  # Usually good for GPU training
             persistent_workers=self.config.num_workers > 0,
