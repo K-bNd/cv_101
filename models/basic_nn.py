@@ -11,8 +11,6 @@ class BasicNN(ModelImplem, pipeline_tag="image-classification"):
             nn.Linear(in_features, hidden_features),
             nn.ReLU(),
             nn.Linear(hidden_features, out_features),
-            nn.ReLU(),
-            nn.Softmax(dim=1),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
